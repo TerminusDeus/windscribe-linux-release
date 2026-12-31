@@ -86,9 +86,20 @@ ensure_windscribe_user() {
 # Add the current user to the windscribe group so they can access the helper socket.
 # The helper socket is 770 root:windscribe, so users need to be in the windscribe group.
 ensure_user_in_group() {
-	# Get the user who invoked the AppImage (SUDO_USER or current user)
-	local invoking_user="${SUDO_USER:-$(logname 2>/dev/null || echo "$USER")}"
-	
+	# Get the user who invoked the AppImage (SUDO_USER or current user).
+	# Fall back through multiple sources since $USER may not be set in all environments.
+	invoking_user="${SUDO_USER:-}"
+	if [ -z "$invoking_user" ]; then
+		invoking_user=$(logname 2>/dev/null || :)
+	fi
+	if [ -z "$invoking_user" ]; then
+		invoking_user="${USER:-}"
+	fi
+	if [ -z "$invoking_user" ]; then
+		# Last resort: try to get the user from the passwd database for the current UID.
+		invoking_user=$(id -un 2>/dev/null || :)
+	fi
+
 	if [ -n "$invoking_user" ] && [ "$invoking_user" != "root" ]; then
 		# Check if user is already in the windscribe group
 		if ! id -nG "$invoking_user" 2>/dev/null | tr ' ' '\n' | grep -q '^windscribe$'; then

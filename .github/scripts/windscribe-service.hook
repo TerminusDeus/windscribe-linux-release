@@ -353,7 +353,7 @@ _ws_build_purge_message() {
 	_ws_warn_data=${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}
 	_ws_purge_found=
 
-	printf 'This will permanently remove Windscribe files and data.\n'
+	printf 'WARNING: --purge permanently removes Windscribe files and data.\n'
 	if [ -e "$_ws_unit" ]; then
 		printf '\nThe AppImage-managed Windscribe system service will be stopped and disabled.\n'
 	fi
@@ -383,12 +383,32 @@ _ws_purge_warn_item() {
 _ws_confirm_purge() {
 	_ws_purge_msg=$(_ws_build_purge_message)
 
-	if _ws_gui_question "Windscribe Purge Confirmation" "$_ws_purge_msg"; then
-		return 0
+	# In a GUI session, show a graphical dialog.
+	if _ws_has_gui_dialog; then
+		if _ws_gui_question "Windscribe Purge Confirmation" "$_ws_purge_msg"; then
+			return 0
+		fi
+		echo "Purge cancelled."
+		return 1
 	fi
 
-	echo "Purge cancelled."
-	return 1
+	# Headless fallback: CLI prompt matching the expected output format.
+	printf '\n%s\n' "$_ws_purge_msg"
+	printf 'Purge these Windscribe leftovers? [y/N] '
+	if ! IFS= read -r _ws_answer; then
+		printf '\n'
+		echo "Purge cancelled."
+		return 1
+	fi
+	case "$_ws_answer" in
+		[Yy]|[Yy][Ee][Ss])
+			return 0
+			;;
+		*)
+			echo "Purge cancelled."
+			return 1
+			;;
+	esac
 }
 
 _ws_purge() {
