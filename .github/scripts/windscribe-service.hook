@@ -141,9 +141,12 @@ check_foreign_installation() {
 		return 1
 	fi
 
-	_ws_foreign_msg="A Windscribe installation managed by your distribution or AUR was detected.
+	_ws_foreign_msg="A Windscribe system service that was not installed by this AppImage already exists.
 
-The AppImage cannot install its own service alongside an existing package. Choose one of the following:
+A Windscribe installation managed by your distribution or AUR was detected.
+The AppImage cannot install its own service alongside an existing package.
+
+Choose one of the following:
 
 • Remove the existing package and use the AppImage:
   - Arch Linux / AUR:  sudo pacman -Rns windscribe-git
@@ -154,15 +157,7 @@ The AppImage cannot install its own service alongside an existing package. Choos
 • Keep the existing installation and skip AppImage integration:
   The AppImage GUI will use the existing /opt/windscribe/helper."
 
-	if _ws_has_gui_dialog; then
-		if _ws_gui_question "Windscribe: Existing Installation Detected" "$_ws_foreign_msg"; then
-			# User acknowledged — skip integration for this run.
-			return 0
-		fi
-	else
-		printf '%s\n' "$_ws_foreign_msg" >&2
-		return 0
-	fi
+	_ws_gui_error "Windscribe" "$_ws_foreign_msg"
 	return 1
 }
 
@@ -214,6 +209,14 @@ _ws_stage_script() {
 
 _ws_run_service_helper() {
 	_ws_action=$1
+
+	# Check for foreign installation before staging or confirming.
+	# This avoids showing a confirmation dialog when we'll refuse anyway.
+	if [ "$_ws_action" = install ] && has_foreign_service; then
+		check_foreign_installation
+		return 1
+	fi
+
 	if [ "$_ws_action" = install ]; then
 		_ws_stage=$(_ws_stage_payload) || {
 			_ws_gui_error "Windscribe" "Failed to stage Windscribe service files."
