@@ -1,4 +1,4 @@
-name: AmneziaVPN Release
+name: Windscribe Release
 
 on:
   workflow_dispatch:
@@ -25,7 +25,7 @@ jobs:
             jq \
             p7zip
 
-      - name: Resolve latest AmneziaVPN version
+      - name: Resolve latest Windscribe version
         id: version
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -37,30 +37,34 @@ jobs:
           RELEASE_JSON=$(curl -fsSL \
             -H "Authorization: Bearer ${GITHUB_TOKEN}" \
             -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/amnezia-vpn/amnezia-client/releases?per_page=10")
+            "https://api.github.com/repos/Windscribe/Desktop-App/releases?per_page=10")
 
           LATEST_VERSION=$(printf '%s' "$RELEASE_JSON" | jq -r '.[0].tag_name // empty' | sed 's/^v//')
           if [ -z "$LATEST_VERSION" ] || [ "$LATEST_VERSION" = "null" ]; then
-            echo "Failed to resolve latest AmneziaVPN version" >&2
+            echo "Failed to resolve latest Windscribe version" >&2
             exit 1
           fi
 
           PRERELEASE=$(printf '%s' "$RELEASE_JSON" | jq -r '.[0].prerelease // false')
 
-          RUN_URL=$(printf '%s' "$RELEASE_JSON" | jq -r \
-            '.[0].assets[] | select(.name | test("_linux_x64\\.run$")) | .browser_download_url' | head -n 1)
-          if [ -z "$RUN_URL" ] || [ "$RUN_URL" = "null" ]; then
-            echo "Failed to resolve the _linux_x64.run asset for ${LATEST_VERSION}" >&2
+          # Resolve the amd64 .deb asset URL. Pre-releases use a "_beta" suffix
+          # in the asset filename (e.g. windscribe_2.26.8_beta_amd64.deb) while
+          # the tag is plain (v2.26.8), so match on the amd64.deb pattern and
+          # exclude the windscribe-cli package.
+          DEB_URL=$(printf '%s' "$RELEASE_JSON" | jq -r \
+            '.[0].assets[] | select(.name | test("^windscribe_.*_amd64\\.deb$")) | .browser_download_url' | head -n 1)
+          if [ -z "$DEB_URL" ] || [ "$DEB_URL" = "null" ]; then
+            echo "Failed to resolve the windscribe_*_amd64.deb asset for ${LATEST_VERSION}" >&2
             exit 1
           fi
 
           {
             echo "version=${LATEST_VERSION}"
-            echo "run_url=${RUN_URL}"
+            echo "deb_url=${DEB_URL}"
             echo "prerelease=${PRERELEASE}"
           } >> "$GITHUB_OUTPUT"
-          echo "Detected AmneziaVPN version: ${LATEST_VERSION} (prerelease=${PRERELEASE})"
-          echo "Primary .run URL: ${RUN_URL}"
+          echo "Detected Windscribe version: ${LATEST_VERSION} (prerelease=${PRERELEASE})"
+          echo "Primary .deb URL: ${DEB_URL}"
 
       - name: Check if release already exists
         id: check-release
@@ -82,143 +86,133 @@ jobs:
         if: steps.check-release.outputs.exists == 'false'
         uses: pkgforge-dev/anylinux-setup-action@v7
 
-      - name: Install AmneziaVPN build dependencies
+      - name: Install Windscribe build dependencies
         if: steps.check-release.outputs.exists == 'false'
         run: |
           set -euo pipefail
 
           pacman -Syu --needed --noconfirm \
+            binutils \
             desktop-file-utils \
             hicolor-icon-theme \
             xdg-utils \
             xorg-server-xvfb \
-            qt6-base \
-            qt6-wayland \
-            qt6-declarative \
-            qt6-svg
+            xz \
+            zstd
 
           # Install debloated runtime packages last so quick-sharun bundles
           # slimmed-down libraries.
           get-debloated-pkgs --add-common --prefer-nano || :
 
-      - name: Stage AmneziaVPN binaries
+      - name: Stage Windscribe binaries
         id: stage
         if: steps.check-release.outputs.exists == 'false'
         env:
           VERSION: ${{ steps.version.outputs.version }}
-          RUN_URL: ${{ steps.version.outputs.run_url }}
+          DEB_URL: ${{ steps.version.outputs.deb_url }}
         run: |
           set -euo pipefail
 
-          rm -rf ./extracted ./stage ./_carve
-          mkdir -p ./stage/payload
+          rm -rf ./deb-root ./stage ./_payload
+          mkdir -p ./deb-root ./stage/payload
 
-          RUN_FILE="AmneziaVPN_${VERSION}_linux_x64.run"
-          echo "Downloading primary .run: ${RUN_URL}"
-          curl -fL --retry 3 --retry-all-errors "$RUN_URL" -o "$RUN_FILE"
-          test -s "$RUN_FILE"
-          file "$RUN_FILE" || :
+          # Download and extract the .deb. The .deb is an ar archive containing
+          # data.tar.xz with the full /opt/windscribe payload.
+          DEB_FILE="windscribe_${VERSION}_amd64.deb"
+          echo "Downloading primary .deb: ${DEB_URL}"
+          curl -fL --retry 3 --retry-all-errors "$DEB_URL" -o "$DEB_FILE"
+          test -s "$DEB_FILE"
+          file "$DEB_FILE" || :
 
-          # Qt Installer Framework .run files are ELF containers with
-          # concatenated 7z archives appended after the installer ELF.
-          # Carve every embedded archive (7z magic 37 7A BC AF 27 1C) and
-          # extract them; the first chunk is a stub that fails to open, so
-          # tolerate per-chunk extraction failures as long as the payload
-          # lands.
-          python3 - "$RUN_FILE" <<'PYEOF'
-          import sys
-
-          MAGIC = b'\x37\x7a\xbc\xaf\x27\x1c'
-          data = open(sys.argv[1], 'rb').read()
-          offsets = []
-          start = 0
-          while True:
-              idx = data.find(MAGIC, start)
-              if idx < 0:
-                  break
-              offsets.append(idx)
-              start = idx + 1
-          print('Carved 7z archives at offsets:', offsets)
-          import os
-          os.makedirs('_carve', exist_ok=True)
-          for i, off in enumerate(offsets):
-              with open(f'_carve/archive_{i}.7z', 'wb') as f:
-                  f.write(data[off:])
-          PYEOF
-
-          test -d ./_carve
-
-          for chunk in ./_carve/archive_*.7z; do
-            7z x -y -o./extracted "$chunk" >/dev/null 2>&1 || \
-              echo "Chunk $chunk did not extract cleanly (expected for stub archives)."
-          done
+          # Extract the .deb using ar (binutils) and tar.
+          ar x "$DEB_FILE"
+          test -f data.tar.xz || test -f data.tar.zst || test -f data.tar.gz || test -f data.tar.bz2
+          if [ -f data.tar.xz ]; then
+            tar -xJf data.tar.xz -C ./deb-root
+          elif [ -f data.tar.zst ]; then
+            tar --zstd -xf data.tar.zst -C ./deb-root
+          elif [ -f data.tar.gz ]; then
+            tar -xzf data.tar.gz -C ./deb-root
+          elif [ -f data.tar.bz2 ]; then
+            tar -xjf data.tar.bz2 -C ./deb-root
+          fi
 
           # Verify the payload layout before packaging.
-          test -x ./extracted/bin/AmneziaVPN
-          test -x ./extracted/bin/AmneziaVPN-service
-          test -x ./extracted/bin/amneziawg-go
-          test -x ./extracted/bin/openvpn
-          test -x ./extracted/bin/tun2socks
-          test -f ./extracted/bin/geoip.dat
-          test -f ./extracted/bin/geosite.dat
-          test -f ./extracted/bin/update-resolv-conf.sh
-          test -f ./extracted/AmneziaVPN.png
-          test -f ./extracted/AmneziaVPN.desktop
-          test -d ./extracted/lib
-          test -d ./extracted/plugins
+          test -x ./deb-root/opt/windscribe/Windscribe
+          test -x ./deb-root/opt/windscribe/helper
+          test -x ./deb-root/opt/windscribe/windscribeopenvpn
+          test -x ./deb-root/opt/windscribe/windscribewstunnel
+          test -x ./deb-root/opt/windscribe/windscribectrld
+          test -x ./deb-root/opt/windscribe/windscribeamneziawg
+          test -f ./deb-root/opt/windscribe/lib/libwsnet.so
+          test -f ./deb-root/opt/windscribe/lib/libcrypto.so.4
+          test -f ./deb-root/opt/windscribe/lib/libssl.so.4
+          test -d ./deb-root/opt/windscribe/scripts
+          test -f ./deb-root/usr/lib/systemd/system/windscribe-helper.service
+          test -f ./deb-root/usr/share/applications/windscribe.desktop
+          test -f ./deb-root/usr/share/icons/hicolor/256x256/apps/Windscribe.png
 
-          # Stage the service payload: everything the root service needs in
-          # its stable /usr/lib/AmneziaVPN location plus the adapted unit.
+          # Stage the service payload: everything the root helper needs in its
+          # stable /opt/windscribe location plus the adapted unit.
           #
-          # The daemon is a Qt 6 application with RUNPATH "$ORIGIN:$ORIGIN/../lib"
-          # and needs its Qt/ICU libraries next to it: the root service runs
-          # outside the AppImage, so the AppImage's bundled Qt is invisible to
-          # it. Stage the daemon's full Qt closure (Widgets, RemoteObjects,
-          # Core5Compat, Network, DBus, Gui, Core + ICU 73) flat in the
-          # service directory, mirroring the upstream /opt/AmneziaVPN layout
-          # where ../lib provides the same payload Qt.
+          # The helper is a C++ application with RUNPATH "/opt/windscribe/lib"
+          # and needs its libwsnet/libcrypto/libssl libraries next to it: the
+          # root service runs outside the AppImage, so the AppImage's bundled
+          # libs are invisible to it. Stage the helper's full payload flat in
+          # the service directory, mirroring the upstream /opt/windscribe
+          # layout where lib/ provides the same payload libs.
           PAYLOAD_DIR="$PWD/stage/payload"
-          for f in AmneziaVPN-service amneziawg-go openvpn tun2socks \
-            update-resolv-conf.sh geoip.dat geosite.dat libcrypto.so.3 libssl.so.3; do
-            install -m755 "./extracted/bin/$f" "$PAYLOAD_DIR/$f"
+
+          # Stage binaries.
+          for f in helper windscribeopenvpn windscribewstunnel windscribectrld windscribeamneziawg; do
+            install -m755 "./deb-root/opt/windscribe/$f" "$PAYLOAD_DIR/$f"
           done
-          for f in libQt6Widgets.so.6 libQt6RemoteObjects.so.6 \
-            libQt6Core5Compat.so.6 libQt6Network.so.6 libQt6DBus.so.6 \
-            libQt6Gui.so.6 libQt6Core.so.6 \
-            libicui18n.so.73 libicuuc.so.73 libicudata.so.73; do
-            install -m644 "./extracted/lib/$f" "$PAYLOAD_DIR/$f"
+
+          # Stage libraries.
+          mkdir -p "$PAYLOAD_DIR/lib"
+          for f in libwsnet.so libcrypto.so.4 libssl.so.4; do
+            install -m644 "./deb-root/opt/windscribe/lib/$f" "$PAYLOAD_DIR/lib/$f"
           done
-          install -m644 .github/scripts/AmneziaVPN.service "$PAYLOAD_DIR/AmneziaVPN.service"
-          grep -q '^ExecStart=/usr/lib/AmneziaVPN/AmneziaVPN-service$' "$PAYLOAD_DIR/AmneziaVPN.service"
+
+          # Stage scripts.
+          mkdir -p "$PAYLOAD_DIR/scripts"
+          for f in cgroups-down cgroups-up gai-ipv4-priority update-network-manager update-resolv-conf update-systemd-resolved; do
+            install -m755 "./deb-root/opt/windscribe/scripts/$f" "$PAYLOAD_DIR/scripts/$f"
+          done
+
+          # Stage the adapted systemd unit.
+          install -m644 .github/scripts/windscribe-helper.service "$PAYLOAD_DIR/windscribe-helper.service"
+          grep -q '^ExecStart=/opt/windscribe/helper$' "$PAYLOAD_DIR/windscribe-helper.service"
 
           # Icon for the AppImage.
-          install -m644 ./extracted/AmneziaVPN.png ./amneziavpn.png
-          ICON_FILE="$PWD/amneziavpn.png"
+          install -m644 ./deb-root/usr/share/icons/hicolor/256x256/apps/Windscribe.png ./windscribe.png
+          ICON_FILE="$PWD/windscribe.png"
 
           # Desktop file: adapt the bundled one (bare Exec/Icon names so
-          # quick-sharun derives MAIN_BIN=AmneziaVPN and installs the icon).
-          cat > ./amneziavpn.desktop <<'EOF'
+          # quick-sharun derives MAIN_BIN=Windscribe and installs the icon).
+          cat > ./windscribe.desktop <<'EOF'
           [Desktop Entry]
           Type=Application
-          Name=AmneziaVPN
-          Comment=Client of your self-hosted VPN
-          Exec=AmneziaVPN
-          Icon=AmneziaVPN
-          Categories=Network;Qt;Security;
+          Name=Windscribe
+          Comment=VPN client by Windscribe
+          Exec=Windscribe
+          Icon=Windscribe
+          Categories=Network;Security;
           Terminal=false
-          StartupWMClass=AmneziaVPN
+          StartupWMClass=Windscribe
+          SingleMainWindow=true
           EOF
 
           {
             echo "icon_file=${ICON_FILE}"
-            echo "desktop_file=${PWD}/amneziavpn.desktop"
+            echo "desktop_file=${PWD}/windscribe.desktop"
           } >> "$GITHUB_OUTPUT"
-          echo "Staged client binary: $(stat -c '%s bytes' ./extracted/bin/AmneziaVPN)"
-          echo "Staged service binary: $(stat -c '%s bytes' ./extracted/bin/AmneziaVPN-service)"
+          echo "Staged client binary: $(stat -c '%s bytes' ./deb-root/opt/windscribe/Windscribe)"
+          echo "Staged service binary: $(stat -c '%s bytes' ./deb-root/opt/windscribe/helper)"
           echo "Icon: ${ICON_FILE}"
-          cat ./amneziavpn.desktop
+          cat ./windscribe.desktop
 
-      - name: Build AmneziaVPN AnyLinux AppImage
+      - name: Build Windscribe AnyLinux AppImage
         id: package
         if: steps.check-release.outputs.exists == 'false'
         env:
@@ -238,147 +232,83 @@ jobs:
 
           export APPDIR="$PWD/AppDir"
           export DEPLOY_OPENGL=1
-          export DEPLOY_QT=1
           export OUTPATH="$PWD/dist"
-          export OUTNAME="AmneziaVPN-${VERSION}-x86_64.AppImage"
+          export OUTNAME="Windscribe-${VERSION}-x86_64.AppImage"
           export ICON="$ICON_FILE"
           export DESKTOP="$DESKTOP_FILE"
-          export MAIN_BIN=AmneziaVPN
+          export MAIN_BIN=Windscribe
 
-          # Bundle the Qt6 UI client and the root service binary so
-          # quick-sharun deploys the runtime dependencies of both.
+          # Bundle the Qt6 UI client. quick-sharun resolves the binary's
+          # dependencies with plain ldd and deploys them into AppDir/lib.
+          # The Windscribe binary has statically-linked Qt 6.12.1 with XCB
+          # and Wayland support built-in, so no external Qt plugins are needed.
+          # The binary's RUNPATH="/opt/windscribe/lib" will be removed by
+          # quick-sharun, and sharun will manage library resolution instead.
           #
-          # The payload ships its own Qt 6.10.1 libraries in extracted/lib.
-          # quick-sharun resolves the binaries' absolute RUNPATH deps with
-          # plain ldd, which would mix the build host's system Qt 6.12.1
-          # into the AppImage (symbol lookup errors against the payload's
-          # Qt_6_PRIVATE_API). Point the deployment at the payload's Qt
-          # tree instead: QT_LOCATION selects the payload plugin/qml dirs,
-          # and LIB_DIR makes _lib4bin_get_lib_dst_dir strip the payload
-          # lib prefix so its Qt lands flat in AppDir/lib like everything
-          # else. The host's system Qt is then never pulled in.
-          export LIB_DIR="$PWD/extracted/lib"
-          export QT_LOCATION="$PWD/extracted"
-
-          # Place the payload's Qt plugin, qml, translation and qt.conf
-          # trees flat in AppDir before deployment. quick-sharun deploys
-          # only ELF files from ADD_DIR directories (never .qml/qmldir
-          # metadata), and its generated qt.conf targets nested
-          # lib/qt6/plugins layouts; the payload's own qt.conf uses
-          # "Prefix = ..", which makes sharun and Qt resolve the flat
-          # plugins/ and qml/ trees below AppDir. Deployment never
-          # overwrites already-placed files (cp -Lrn), and the flat tree
-          # lets the later lib.path scan find every payload plugin.
-          # (cp -a needs the destination dir to exist.)
-          mkdir -p AppDir/plugins AppDir/qml AppDir/translations AppDir/bin
-          cp -a extracted/plugins/. AppDir/plugins/
-          cp -a extracted/qml/. AppDir/qml/
-          cp -a extracted/translations/. AppDir/translations/
-          install -Dm644 extracted/bin/qt.conf AppDir/bin/qt.conf
-          # Sanity-check the payload trees the assertions below rely on.
-          test -f AppDir/plugins/platforms/libqxcb.so
-          test -f AppDir/qml/QtQuick/qmldir
-          test -f AppDir/translations/qt_en.qm
-          test -f AppDir/bin/qt.conf
-
-          ./quick-sharun ./extracted/bin/AmneziaVPN ./extracted/bin/AmneziaVPN-service
-
-          # The upstream payload ships only the XCB platform plugin. Bundle
-          # the Wayland platform plugin from qt6-base 6.10.1 — the exact Qt
-          # version the payload ships — so Wayland sessions work without any
-          # host Qt packages. This is the same member list the AUR
-          # amneziavpn-bin package uses (amnezia-vpn/amnezia-client#3139).
-          # libQt6WaylandClient lands flat in lib/ (its $ORIGIN rpath then
-          # resolves AppDir/lib); each plugin gets an $ORIGIN rpath that
-          # resolves AppDir/lib from its plugins/<subdir>/ location.
-          _wl_tmp=$(mktemp -d)
-          _wl_base_url="https://archive.archlinux.org/packages/q/qt6-base/qt6-base-6.10.1-1-x86_64.pkg.tar.zst"
-          _wl_wl_url="https://archive.archlinux.org/packages/q/qt6-wayland/qt6-wayland-6.10.1-1-x86_64.pkg.tar.zst"
-          _wl_ok=0
-          if curl -fsSL "$_wl_base_url" -o "$_wl_tmp/qt6-base.pkg.tar.zst" && \
-             curl -fsSL "$_wl_wl_url" -o "$_wl_tmp/qt6-wayland.pkg.tar.zst"; then
-            tar -xf "$_wl_tmp/qt6-base.pkg.tar.zst" -C "$_wl_tmp" \
-              usr/lib/libQt6WaylandClient.so.6.10.1 \
-              usr/lib/qt6/plugins/platforms/libqwayland.so \
-              usr/lib/qt6/plugins/wayland-decoration-client/libbradient.so \
-              usr/lib/qt6/plugins/wayland-graphics-integration-client/libqt-plugin-wayland-egl.so \
-              usr/lib/qt6/plugins/wayland-shell-integration/libxdg-shell.so && \
-            tar -xf "$_wl_tmp/qt6-wayland.pkg.tar.zst" -C "$_wl_tmp" \
-              usr/lib/qt6/plugins/wayland-decoration-client/libadwaita.so && \
-            _wl_ok=1
-          fi
-          if [ "$_wl_ok" = 1 ]; then
-            install -m755 "$_wl_tmp/usr/lib/libQt6WaylandClient.so.6.10.1" AppDir/lib/
-            for _p in platforms/libqwayland.so \
-                      wayland-decoration-client/libbradient.so \
-                      wayland-decoration-client/libadwaita.so \
-                      wayland-graphics-integration-client/libqt-plugin-wayland-egl.so \
-                      wayland-shell-integration/libxdg-shell.so; do
-              install -Dm755 "$_wl_tmp/usr/lib/qt6/plugins/$_p" "AppDir/plugins/$_p"
-              # Arch layout is usr/lib/qt6/plugins/<subdir>/, which needs
-              # $ORIGIN/../../../ to reach lib/; in the flat AppDir
-              # plugins/<subdir>/ layout it is $ORIGIN/../../lib.
-              patchelf --set-rpath '$ORIGIN/../../lib' "AppDir/plugins/$_p"
-            done
-            echo "Wayland plugins bundled: libQt6WaylandClient + 5 plugins (qt6-base/qt6-wayland 6.10.1)"
-          else
-            echo "::warning::Could not download Qt 6.10.1 packages; no Wayland plugin bundled"
-          fi
-          rm -rf "$_wl_tmp"
-
-          # Remove any stale nested lib copies (e.g. lib/__w/... trees that
-          # DEPLOY_QT deploys through symlink dependencies) so they cannot
-          # shadow the flat Qt 6.10.1 libs via the lib.path scan.
-          rm -rf AppDir/lib/__w
-          rm -rf AppDir/lib/qt6
-
-          # Verify the Qt 6.10.1 payload deployment landed flat in lib/.
-          test -f AppDir/lib/libQt6Core.so.6.10.1
-          test -f AppDir/lib/libQt6WebSockets.so.6.10.1
+          # The payload's libwsnet.so, libcrypto.so.4, and libssl.so.4 live in
+          # deb-root/opt/windscribe/lib. The binary's RUNPATH points there, but
+          # that path doesn't exist on the build host, so plain ldd would report
+          # "not found" and quick-sharun would abort. Export LD_LIBRARY_PATH so
+          # ldd can find them during the initial dependency check, and set
+          # LIB_DIR so quick-sharun strips the path prefix and deploys them
+          # flat in AppDir/lib (without LIB_DIR, quick-sharun would preserve
+          # the full source path and nest them under AppDir/lib/__w/.../).
+          export LD_LIBRARY_PATH="$PWD/deb-root/opt/windscribe/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+          export LIB_DIR="$PWD/deb-root/opt/windscribe/lib"
+          ./quick-sharun ./deb-root/opt/windscribe/Windscribe
+          unset LD_LIBRARY_PATH LIB_DIR
 
           # Bundle the files the privileged service needs in its stable
-          # /usr/lib/AmneziaVPN location, plus the AppRun hook and helper
-          # that install them as AmneziaVPN.service.
+          # /opt/windscribe location, plus the AppRun hook and helper
+          # that install them as windscribe-helper.service.
           #
-          # Keep a pristine copy of AmneziaVPN-service outside shared/bin:
-          # quick-sharun rewrites hardcoded paths in deployed binaries, but
-          # the installed systemd service runs outside the AppImage and needs
-          # the original binaries.
-          install -d -m755 AppDir/share/AmneziaVPN
-          install -m755 .github/scripts/amneziavpn-service.sh AppDir/share/AmneziaVPN/AmneziaVPN-service.sh
-          install -m644 .github/scripts/amneziavpn-service.hook AppDir/bin/90-amneziavpn-service.hook
+          # Keep a pristine copy of the helper and protocol binaries outside
+          # shared/bin: quick-sharun rewrites hardcoded paths in deployed
+          # binaries, but the installed systemd service runs outside the
+          # AppImage and needs the original binaries.
+          install -d -m755 AppDir/share/windscribe
+          install -m755 .github/scripts/Windscribe-service.sh AppDir/share/windscribe/Windscribe-service.sh
+          install -m644 .github/scripts/windscribe-service.hook AppDir/bin/90-windscribe-service.hook
           for f in "$PWD"/stage/payload/*; do
-            install -m755 "$f" "AppDir/share/AmneziaVPN/$(basename "$f")"
+            if [ -f "$f" ]; then
+              install -m755 "$f" "AppDir/share/windscribe/$(basename "$f")"
+            elif [ -d "$f" ]; then
+              cp -a "$f" "AppDir/share/windscribe/$(basename "$f")"
+            fi
           done
-          printf '%s\n' "$VERSION" > AppDir/share/AmneziaVPN/VERSION
-          chmod 644 AppDir/share/AmneziaVPN/VERSION
+          printf '%s\n' "$VERSION" > AppDir/share/windscribe/VERSION
+          chmod 644 AppDir/share/windscribe/VERSION
 
-          test -x AppDir/bin/AmneziaVPN
-          test -x AppDir/share/AmneziaVPN/AmneziaVPN-service
-          test -x AppDir/share/AmneziaVPN/amneziawg-go
-          test -x AppDir/share/AmneziaVPN/openvpn
-          test -x AppDir/share/AmneziaVPN/tun2socks
-          test -f AppDir/share/AmneziaVPN/update-resolv-conf.sh
-          test -f AppDir/share/AmneziaVPN/geoip.dat
-          test -f AppDir/share/AmneziaVPN/geosite.dat
-          test -f AppDir/share/AmneziaVPN/AmneziaVPN.service
-          test -x AppDir/share/AmneziaVPN/AmneziaVPN-service.sh
-          # The daemon's Qt/ICU closure must be staged flat so the root
-          # service (RUNPATH "$ORIGIN:$ORIGIN/../lib") finds its libraries.
-          for f in libQt6Widgets.so.6 libQt6RemoteObjects.so.6 \
-            libQt6Core5Compat.so.6 libQt6Network.so.6 libQt6DBus.so.6 \
-            libQt6Gui.so.6 libQt6Core.so.6 \
-            libicui18n.so.73 libicuuc.so.73 libicudata.so.73; do
-            test -f "AppDir/share/AmneziaVPN/$f"
-          done
-          test -f AppDir/bin/90-amneziavpn-service.hook
-          test "$(cat AppDir/share/AmneziaVPN/VERSION)" = "$VERSION"
+          test -x AppDir/bin/Windscribe
+          test -x AppDir/share/windscribe/helper
+          test -x AppDir/share/windscribe/windscribeopenvpn
+          test -x AppDir/share/windscribe/windscribewstunnel
+          test -x AppDir/share/windscribe/windscribectrld
+          test -x AppDir/share/windscribe/windscribeamneziawg
+          test -f AppDir/share/windscribe/lib/libwsnet.so
+          test -f AppDir/share/windscribe/lib/libcrypto.so.4
+          test -f AppDir/share/windscribe/lib/libssl.so.4
+          test -f AppDir/share/windscribe/scripts/cgroups-down
+          test -f AppDir/share/windscribe/scripts/cgroups-up
+          test -f AppDir/share/windscribe/scripts/gai-ipv4-priority
+          test -f AppDir/share/windscribe/scripts/update-network-manager
+          test -f AppDir/share/windscribe/scripts/update-resolv-conf
+          test -f AppDir/share/windscribe/scripts/update-systemd-resolved
+          test -f AppDir/share/windscribe/windscribe-helper.service
+          test -x AppDir/share/windscribe/Windscribe-service.sh
+          test -f AppDir/bin/90-windscribe-service.hook
+          test "$(cat AppDir/share/windscribe/VERSION)" = "$VERSION"
+          # The GUI resolves libwsnet/libcrypto/libssl from AppDir/lib via
+          # sharun; they must have been deployed there.
+          test -f AppDir/lib/libwsnet.so
+          test -f AppDir/lib/libcrypto.so.4
+          test -f AppDir/lib/libssl.so.4
 
           # Avoid embedding guessed zsync update info for an asset this
           # release does not publish; Gear Lever uses the wildcard URL.
           env -u GITHUB_REPOSITORY ./quick-sharun --make-appimage
 
-          APPIMAGE="AmneziaVPN-${VERSION}-x86_64.AppImage"
+          APPIMAGE="Windscribe-${VERSION}-x86_64.AppImage"
           test -f "dist/${APPIMAGE}"
           mv "dist/${APPIMAGE}" "./${APPIMAGE}"
           chmod +x "./${APPIMAGE}"
@@ -386,7 +316,7 @@ jobs:
           # CI has no privileged service or desktop session, so verify the
           # AppImage extracts and launches without missing libraries. Skip
           # service integration here; the next step exercises the installer.
-          AMNEZIA_APPIMAGE_SKIP_INTEGRATION=1 \
+          WINDSCRIBE_APPIMAGE_SKIP_INTEGRATION=1 \
           APPIMAGE_EXTRACT_AND_RUN=1 \
           APPIMAGE_TARGET_DIR="$PWD/_test-app" \
             ./quick-sharun --simple-test "./${APPIMAGE}"
@@ -404,7 +334,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          APPIMAGE="AmneziaVPN-${VERSION}-x86_64.AppImage"
+          APPIMAGE="Windscribe-${VERSION}-x86_64.AppImage"
           rm -rf ./_svc-test
           mkdir -p ./_svc-test/bin /run/systemd/system
           cat > ./_svc-test/bin/systemctl <<'EOF'
@@ -421,63 +351,61 @@ jobs:
 
           # Exercise the packaged AppRun hook and helper through the AppImage.
           APPIMAGE_TARGET_DIR="$PWD/_svc-test/app-install" "./${APPIMAGE}" --install-service
-          test -x /usr/lib/AmneziaVPN/AmneziaVPN-service
-          cmp ./stage/payload/AmneziaVPN-service /usr/lib/AmneziaVPN/AmneziaVPN-service
-          for f in amneziawg-go openvpn tun2socks update-resolv-conf.sh geoip.dat geosite.dat; do
-            test -f "/usr/lib/AmneziaVPN/$f"
+          test -x /opt/windscribe/helper
+          cmp ./stage/payload/helper /opt/windscribe/helper
+          for f in windscribeopenvpn windscribewstunnel windscribectrld windscribeamneziawg; do
+            test -f "/opt/windscribe/$f"
           done
-          # The daemon's Qt/ICU closure must be installed next to it so the
-          # root service (RUNPATH "$ORIGIN:$ORIGIN/../lib") can load Qt.
-          for f in libQt6Widgets.so.6 libQt6RemoteObjects.so.6 \
-            libQt6Core5Compat.so.6 libQt6Network.so.6 libQt6DBus.so.6 \
-            libQt6Gui.so.6 libQt6Core.so.6 \
-            libicui18n.so.73 libicuuc.so.73 libicudata.so.73; do
-            test -f "/usr/lib/AmneziaVPN/$f"
-            cmp "./stage/payload/$f" "/usr/lib/AmneziaVPN/$f"
+          for f in libwsnet.so libcrypto.so.4 libssl.so.4; do
+            test -f "/opt/windscribe/lib/$f"
+            cmp "./stage/payload/lib/$f" "/opt/windscribe/lib/$f"
           done
-          test -f /usr/lib/systemd/system/AmneziaVPN.service
-          grep -q '^ExecStart=/usr/lib/AmneziaVPN/AmneziaVPN-service$' /usr/lib/systemd/system/AmneziaVPN.service
-          test "$(cat /var/lib/AmneziaVPN/.amneziavpn-appimage-version)" = "$VERSION"
-          grep -qx 'stop AmneziaVPN.service' "$SYSTEMCTL_LOG"
+          for f in cgroups-down cgroups-up gai-ipv4-priority update-network-manager update-resolv-conf update-systemd-resolved; do
+            test -f "/opt/windscribe/scripts/$f"
+          done
+          test -f /usr/lib/systemd/system/windscribe-helper.service
+          grep -q '^ExecStart=/opt/windscribe/helper$' /usr/lib/systemd/system/windscribe-helper.service
+          test "$(cat /var/lib/windscribe/.windscribe-appimage-version)" = "$VERSION"
+          grep -qx 'stop windscribe-helper.service' "$SYSTEMCTL_LOG"
           grep -qx 'daemon-reload' "$SYSTEMCTL_LOG"
-          grep -qx 'enable AmneziaVPN.service' "$SYSTEMCTL_LOG"
-          grep -qx 'restart AmneziaVPN.service' "$SYSTEMCTL_LOG"
+          grep -qx 'enable windscribe-helper.service' "$SYSTEMCTL_LOG"
+          grep -qx 'restart windscribe-helper.service' "$SYSTEMCTL_LOG"
 
           APPIMAGE_TARGET_DIR="$PWD/_svc-test/app-status" "./${APPIMAGE}" --service-status | tee ./_svc-test/status.txt
-          grep -q "AppImage-managed AmneziaVPN service marker: ${VERSION}" ./_svc-test/status.txt
-          grep -q "Systemd unit: /usr/lib/systemd/system/AmneziaVPN.service" ./_svc-test/status.txt
+          grep -q "AppImage-managed Windscribe service marker: ${VERSION}" ./_svc-test/status.txt
+          grep -q "Systemd unit: /usr/lib/systemd/system/windscribe-helper.service" ./_svc-test/status.txt
 
           # Existing distribution-managed units must not be overwritten.
-          install -Dm644 .github/scripts/AmneziaVPN.service /usr/lib/systemd/system/AmneziaVPN.service
-          rm -f /var/lib/AmneziaVPN/.amneziavpn-appimage-version
+          install -Dm644 .github/scripts/windscribe-helper.service /usr/lib/systemd/system/windscribe-helper.service
+          rm -f /var/lib/windscribe/.windscribe-appimage-version
           if APPIMAGE_TARGET_DIR="$PWD/_svc-test/app-foreign" "./${APPIMAGE}" --install-service 2>./_svc-test/foreign.err; then
             echo "Expected --install-service to refuse an existing distribution unit" >&2
             exit 1
           fi
           grep -q "not installed by this AppImage" ./_svc-test/foreign.err
-          test ! -f /var/lib/AmneziaVPN/.amneziavpn-appimage-version
+          test ! -f /var/lib/windscribe/.windscribe-appimage-version
 
           # Restore the AppImage marker so the managed uninstall path is tested.
-          printf '%s\n' "$VERSION" > /var/lib/AmneziaVPN/.amneziavpn-appimage-version
+          printf '%s\n' "$VERSION" > /var/lib/windscribe/.windscribe-appimage-version
           APPIMAGE_TARGET_DIR="$PWD/_svc-test/app-uninstall" "./${APPIMAGE}" --uninstall-service
-          test ! -e /usr/lib/systemd/system/AmneziaVPN.service
-          test ! -e /usr/lib/AmneziaVPN
-          test ! -e /var/lib/AmneziaVPN/.amneziavpn-appimage-version
-          grep -qx 'disable --now AmneziaVPN.service' "$SYSTEMCTL_LOG"
+          test ! -e /usr/lib/systemd/system/windscribe-helper.service
+          test ! -e /opt/windscribe
+          test ! -e /var/lib/windscribe/.windscribe-appimage-version
+          grep -qx 'disable --now windscribe-helper.service' "$SYSTEMCTL_LOG"
 
           # --purge removes service leftovers and user files.
-          mkdir -p ./_svc-test/home/.config/AmneziaVPN \
-            ./_svc-test/home/.cache/AmneziaVPN \
-            ./_svc-test/home/.cache/AppImage-Cache/AmneziaVPN \
-            ./_svc-test/home/.local/share/AmneziaVPN.ORG \
+          mkdir -p ./_svc-test/home/.config/Windscribe \
+            ./_svc-test/home/.cache/Windscribe \
+            ./_svc-test/home/.cache/AppImage-Cache/Windscribe \
+            ./_svc-test/home/.local/share/Windscribe \
             ./_svc-test/home/.local/share/applications \
             ./_svc-test/home/.local/share/icons
-          touch ./_svc-test/home/.config/AmneziaVPN/config.json \
-            ./_svc-test/home/.local/share/AmneziaVPN.ORG/data \
-            ./_svc-test/home/.local/share/applications/amneziavpn.appimage.desktop \
-            ./_svc-test/home/.local/share/icons/AmneziaVPN.png
-          mkdir -p /usr/lib/AmneziaVPN
-          touch /usr/lib/AmneziaVPN/leftover
+          touch ./_svc-test/home/.config/Windscribe/config.json \
+            ./_svc-test/home/.local/share/Windscribe/data \
+            ./_svc-test/home/.local/share/applications/windscribe.appimage.desktop \
+            ./_svc-test/home/.local/share/icons/Windscribe.png
+          mkdir -p /opt/windscribe
+          touch /opt/windscribe/leftover
           if printf 'n\n' | \
             HOME="$PWD/_svc-test/home" \
             APPIMAGE_TARGET_DIR="$PWD/_svc-test/app-purge" \
@@ -485,26 +413,26 @@ jobs:
             echo "Expected --purge to abort when confirmation is declined" >&2
             exit 1
           fi
-          grep -q 'WARNING: --purge permanently removes AmneziaVPN files and data.' ./_svc-test/purge-decline.log
-          grep -q '/usr/lib/AmneziaVPN (service binaries and helper files)' ./_svc-test/purge-decline.log
-          grep -q 'Purge these AmneziaVPN leftovers? \[y/N\]' ./_svc-test/purge-decline.log
+          grep -q 'WARNING: --purge permanently removes Windscribe files and data.' ./_svc-test/purge-decline.log
+          grep -q '/opt/windscribe (service binaries, libraries, and scripts)' ./_svc-test/purge-decline.log
+          grep -q 'Purge these Windscribe leftovers? \[y/N\]' ./_svc-test/purge-decline.log
           grep -q 'Purge cancelled.' ./_svc-test/purge-decline.log
-          test -d /usr/lib/AmneziaVPN
-          test -d ./_svc-test/home/.config/AmneziaVPN
+          test -d /opt/windscribe
+          test -d ./_svc-test/home/.config/Windscribe
 
           printf 'y\n' | \
             HOME="$PWD/_svc-test/home" \
             APPIMAGE_TARGET_DIR="$PWD/_svc-test/app-purge" \
             "./${APPIMAGE}" --purge
-          test ! -e /usr/lib/AmneziaVPN
-          test ! -e /var/lib/AmneziaVPN
-          test ! -e /usr/lib/systemd/system/AmneziaVPN.service
-          test ! -e ./_svc-test/home/.config/AmneziaVPN
-          test ! -e ./_svc-test/home/.cache/AmneziaVPN
-          test ! -e ./_svc-test/home/.cache/AppImage-Cache/AmneziaVPN
-          test ! -e ./_svc-test/home/.local/share/AmneziaVPN.ORG
-          test ! -e ./_svc-test/home/.local/share/applications/amneziavpn.appimage.desktop
-          test ! -e ./_svc-test/home/.local/share/icons/AmneziaVPN.png
+          test ! -e /opt/windscribe
+          test ! -e /var/lib/windscribe
+          test ! -e /usr/lib/systemd/system/windscribe-helper.service
+          test ! -e ./_svc-test/home/.config/Windscribe
+          test ! -e ./_svc-test/home/.cache/Windscribe
+          test ! -e ./_svc-test/home/.cache/AppImage-Cache/Windscribe
+          test ! -e ./_svc-test/home/.local/share/Windscribe
+          test ! -e ./_svc-test/home/.local/share/applications/windscribe.appimage.desktop
+          test ! -e ./_svc-test/home/.local/share/icons/Windscribe.png
           rm -rf ./_svc-test || {
             find ./_svc-test -maxdepth 5 -ls >&2 || :
             sleep 2
@@ -521,7 +449,7 @@ jobs:
         run: |
           set -euo pipefail
 
-          ASSET="AmneziaVPN-${VERSION}-x86_64.AppImage"
+          ASSET="Windscribe-${VERSION}-x86_64.AppImage"
           PRERELEASE_FLAG=()
           if [ "$PRERELEASE" = "true" ]; then
             PRERELEASE_FLAG=(--prerelease)
@@ -532,21 +460,21 @@ jobs:
             "${ASSET}" \
             "${ASSET}.sha256" \
             --repo "$GITHUB_REPOSITORY" \
-            --title "AmneziaVPN ${VERSION}" \
+            --title "Windscribe ${VERSION}" \
             --notes "$(cat <<EOF
-          Automated release of AmneziaVPN ${VERSION} for Linux (x86_64) as an AnyLinux AppImage.
+          Automated release of Windscribe ${VERSION} for Linux (x86_64) as an AnyLinux AppImage.
 
           ## Downloads
           - **AnyLinux AppImage**: \`${ASSET}\` (${APPIMAGE_SIZE})
           - **AppImage checksum**: \`${ASSET}.sha256\`
 
-          The AppImage bundles the Qt6 client (\`AmneziaVPN\`), the root service daemon (\`AmneziaVPN-service\`), the VPN protocol helpers (\`amneziawg-go\`, \`openvpn\`, \`tun2socks\`, \`update-resolv-conf.sh\`, \`geoip.dat\`, \`geosite.dat\`), the bundled Qt 6.10 runtime with XCB and Wayland platform plugins, and the upstream \`AmneziaVPN.service\` unit. It is built with [quick-sharun](https://github.com/pkgforge-dev/Anylinux-AppImages) and the zero-dependency uruntime runtime.
+          The AppImage bundles the Qt6 client (\`Windscribe\`), the root service daemon (\`helper\`), the VPN protocol helpers (\`windscribeopenvpn\`, \`windscribewstunnel\`, \`windscribectrld\`, \`windscribeamneziawg\`), the bundled \`libwsnet.so\`, \`libcrypto.so.4\`, \`libssl.so.4\` libraries, the helper scripts, and the upstream \`windscribe-helper.service\` unit. It is built with [quick-sharun](https://github.com/pkgforge-dev/Anylinux-AppImages) and the zero-dependency uruntime runtime.
 
-          On the first client launch, the AppImage installs and enables \`AmneziaVPN.service\` using \`pkexec\`/\`lxqt-sudo\`/\`run0\` for authorization, then starts the client. Existing distribution-managed AmneziaVPN installations are left untouched, and newer service versions are not downgraded.
+          On the first client launch, the AppImage installs and enables \`windscribe-helper.service\` using \`pkexec\`/\`lxqt-sudo\`/\`run0\` for authorization, then starts the client. Existing distribution-managed Windscribe installations are left untouched, and newer service versions are not downgraded.
 
-          > \`AmneziaVPN-service\` requires root / \`CAP_NET_ADMIN\` to manage VPN interfaces. Keep IPv6 enabled on the host for the Connect button to work. Use \`--install-service\`, \`--service-status\`, \`--uninstall-service\`, and \`--purge\` to manage the bundled systemd service explicitly; set \`AMNEZIA_APPIMAGE_SKIP_INTEGRATION=1\` to skip automatic service integration. \`--uninstall-service\` keeps service data, while \`--purge\` warns about the affected files and requires \`y\`/\`N\` confirmation before removing all AmneziaVPN service and user leftovers.
+          > \`helper\` requires root / \`CAP_NET_ADMIN\` to manage VPN interfaces and nftables firewall rules. Keep IPv6 enabled on the host for the Connect button to work. Use \`--install-service\`, \`--service-status\`, \`--uninstall-service\`, and \`--purge\` to manage the bundled systemd service explicitly; set \`WINDSCRIBE_APPIMAGE_SKIP_INTEGRATION=1\` to skip automatic service integration. \`--uninstall-service\` keeps service data, while \`--purge\` warns about the affected files and requires \`y\`/\`N\` confirmation before removing all Windscribe service and user leftovers.
 
-          Upstream release information: https://github.com/amnezia-vpn/amnezia-client/releases/tag/v${VERSION}
+          Upstream release information: https://github.com/Windscribe/Desktop-App/releases/tag/v${VERSION}
 
           Verify the download:
           \`\`\`bash
@@ -554,7 +482,7 @@ jobs:
           \`\`\`
 
           Configure Gear Lever updates with:
-          \`https://github.com/${GITHUB_REPOSITORY}/releases/download/*/AmneziaVPN-*-x86_64.AppImage\`
+          \`https://github.com/${GITHUB_REPOSITORY}/releases/download/*/Windscribe-*-x86_64.AppImage\`
           EOF
           )"
 

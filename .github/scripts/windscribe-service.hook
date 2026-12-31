@@ -1,0 +1,435 @@
+#!/bin/sh
+
+# Sourced by AppRun.sh before the application binary is selected.
+# Windscribe's UI talks to the root-owned windscribe-helper.service systemd
+# unit, so the AppImage keeps that unit and its files synchronized from the
+# bundled payload. The helper requires root/polkit authorization only on the
+# first launch or when the AppImage version changes.
+
+_ws_version=$(cat "$APPDIR/share/windscribe/VERSION" 2>/dev/null || :)
+_ws_marker=/var/lib/windscribe/.windscribe-appimage-version
+_ws_unit=/usr/lib/systemd/system/windscribe-helper.service
+_ws_alt_unit=/etc/systemd/system/windscribe-helper.service
+_ws_marker_version=
+if [ -r "$_ws_marker" ]; then
+	IFS= read -r _ws_marker_version < "$_ws_marker" || :
+fi
+
+_ws_version_is_newer() {
+	[ -n "$1" ] && [ -n "$2" ] || return 1
+	[ "$1" != "$2" ] || return 1
+	[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n 1)" = "$1" ]
+}
+
+# Files the service resolves relative to its own binary directory
+# (/opt/windscribe) that the staged payload must carry. The helper has
+# RUNPATH "/opt/windscribe/lib" and needs its libraries next to it because
+# it runs outside the AppImage.
+_ws_service_binaries="helper windscribeopenvpn windscribewstunnel windscribectrld windscribeamneziawg"
+_ws_service_libs="libwsnet.so libcrypto.so.4 libssl.so.4"
+_ws_service_scripts="cgroups-down cgroups-up gai-ipv4-priority update-network-manager update-resolv-conf update-systemd-resolved"
+
+# Check if a foreign Windscribe installation exists (AUR, distro package, etc.)
+has_foreign_service() {
+	# Never overwrite an administrator or distribution package unit in /etc.
+	[ -f "$_ws_alt_unit" ] && return 0
+	# A unit in /usr/lib without our marker belongs to a distro package.
+	[ -f "$_ws_unit" ] && [ ! -f "$_ws_marker" ] && return 0
+	return 1
+}
+
+# GUI dialog helpers — always prefer GUI, fall back to CLI only when no GUI tool exists.
+_ws_has_gui_dialog() {
+	command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1 || command -v qarma >/dev/null 2>&1
+}
+
+_ws_gui_question() {
+	# $1 = title, $2 = message. Returns 0 if user clicked OK/Yes.
+	if command -v zenity >/dev/null 2>&1; then
+		zenity --question --title="$1" --text="$2" --width=550 --height=350
+		return $?
+	elif command -v kdialog >/dev/null 2>&1; then
+		kdialog --yesno "$2" "$1"
+		return $?
+	elif command -v qarma >/dev/null 2>&1; then
+		qarma --yesno "$2" "$1"
+		return $?
+	fi
+	return 1
+}
+
+_ws_gui_info() {
+	# $1 = title, $2 = message
+	if command -v zenity >/dev/null 2>&1; then
+		zenity --info --title="$1" --text="$2" --width=550
+	elif command -v kdialog >/dev/null 2>&1; then
+		kdialog --msgbox "$2" "$1"
+	elif command -v qarma >/dev/null 2>&1; then
+		qarma --msgbox "$2" "$1"
+	fi
+	return 0
+}
+
+_ws_gui_error() {
+	# $1 = title, $2 = message
+	if command -v zenity >/dev/null 2>&1; then
+		zenity --error --title="$1" --text="$2" --width=550
+	elif command -v kdialog >/dev/null 2>&1; then
+		kdialog --error "$2" "$1"
+	elif command -v qarma >/dev/null 2>&1; then
+		qarma --error "$2" "$1"
+	else
+		err_msg "$2"
+	fi
+	return 0
+}
+
+_ws_gui_warning() {
+	# $1 = title, $2 = message
+	if command -v zenity >/dev/null 2>&1; then
+		zenity --warning --title="$1" --text="$2" --width=550 --height=400
+	elif command -v kdialog >/dev/null 2>&1; then
+		kdialog --sorry "$2" "$1"
+	elif command -v qarma >/dev/null 2>&1; then
+		qarma --sorry "$2" "$1"
+	else
+		printf '%s\n' "$2" >&2
+	fi
+	return 0
+}
+
+# Show a GUI dialog when a foreign (AUR/distro) Windscribe installation is detected.
+# Offers the user a choice: remove the existing package, or skip integration.
+check_foreign_installation() {
+	if ! has_foreign_service; then
+		return 1
+	fi
+
+	_ws_foreign_msg="A Windscribe installation managed by your distribution or AUR was detected.
+
+The AppImage cannot install its own service alongside an existing package. Choose one of the following:
+
+• Remove the existing package and use the AppImage:
+  - Arch Linux / AUR:  sudo pacman -Rns windscribe-git
+  - Debian/Ubuntu:     sudo apt remove windscribe
+  - Fedora:            sudo dnf remove windscribe
+  Then run this AppImage again.
+
+• Keep the existing installation and skip AppImage integration:
+  The AppImage GUI will use the existing /opt/windscribe/helper."
+
+	if _ws_has_gui_dialog; then
+		if _ws_gui_question "Windscribe: Existing Installation Detected" "$_ws_foreign_msg"; then
+			# User acknowledged — skip integration for this run.
+			return 0
+		fi
+	else
+		printf '%s\n' "$_ws_foreign_msg" >&2
+		return 0
+	fi
+	return 1
+}
+
+_ws_stage_payload() {
+	_stage=$(mktemp -d "${TMPDIR:-/tmp}/windscribe-appimage.XXXXXX") || return 1
+	_ws_ok=1
+	# Stage binaries.
+	for _ws_f in $_ws_service_binaries; do
+		cp "$APPDIR/share/windscribe/$_ws_f" "$_stage/" 2>/dev/null || _ws_ok=0
+	done
+	# Stage libraries.
+	mkdir -p "$_stage/lib" 2>/dev/null || _ws_ok=0
+	for _ws_f in $_ws_service_libs; do
+		cp "$APPDIR/share/windscribe/lib/$_ws_f" "$_stage/lib/" 2>/dev/null || _ws_ok=0
+	done
+	# Stage scripts.
+	mkdir -p "$_stage/scripts" 2>/dev/null || _ws_ok=0
+	for _ws_f in $_ws_service_scripts; do
+		cp "$APPDIR/share/windscribe/scripts/$_ws_f" "$_stage/scripts/" 2>/dev/null || _ws_ok=0
+	done
+	# Stage service unit and version.
+	cp "$APPDIR/share/windscribe/windscribe-helper.service" "$_stage/" 2>/dev/null || _ws_ok=0
+	cp "$APPDIR/share/windscribe/VERSION" "$_stage/" 2>/dev/null || _ws_ok=0
+	cp "$APPDIR/share/windscribe/Windscribe-service.sh" "$_stage/" 2>/dev/null || _ws_ok=0
+	if [ "$_ws_ok" != 1 ]; then
+		rm -rf "$_stage"
+		return 1
+	fi
+	chmod 755 "$_stage" "$_stage/Windscribe-service.sh"
+	chmod 755 "$_stage"/helper "$_stage"/windscribeopenvpn "$_stage"/windscribewstunnel "$_stage"/windscribectrld "$_stage"/windscribeamneziawg
+	chmod 755 "$_stage"/scripts/*
+	chmod 644 "$_stage"/lib/* "$_stage"/windscribe-helper.service "$_stage"/VERSION
+	printf '%s\n' "$_stage"
+}
+
+_ws_stage_script() {
+	_stage=$(mktemp -d "${TMPDIR:-/tmp}/windscribe-appimage.XXXXXX") || return 1
+	if ! {
+		cp "$APPDIR/share/windscribe/Windscribe-service.sh" "$_stage/" &&
+		cp "$APPDIR/share/windscribe/VERSION" "$_stage/"
+	}; then
+		rm -rf "$_stage"
+		return 1
+	fi
+	chmod 755 "$_stage" "$_stage/Windscribe-service.sh"
+	chmod 644 "$_stage/VERSION"
+	printf '%s\n' "$_stage"
+}
+
+_ws_run_service_helper() {
+	_ws_action=$1
+	if [ "$_ws_action" = install ]; then
+		_ws_stage=$(_ws_stage_payload) || {
+			_ws_gui_error "Windscribe" "Failed to stage Windscribe service files."
+			return 1
+		}
+	else
+		_ws_stage=$(_ws_stage_script) || {
+			_ws_gui_error "Windscribe" "Failed to stage the Windscribe service helper."
+			return 1
+		}
+	fi
+
+	# Ask the user for confirmation before installing (GUI dialog always preferred).
+	if [ "$_ws_action" = install ]; then
+		_ws_confirm_msg="Windscribe needs to install a system service to function properly.
+
+This service will:
+  • Run as a background system service
+  • Be installed to /opt/windscribe/
+  • Be managed by systemd
+  • Add your user to the 'windscribe' group so the GUI can connect
+
+Administrator privileges are required.
+
+Click OK to continue, or Cancel to skip."
+
+		if ! _ws_gui_question "Windscribe Service Installation" "$_ws_confirm_msg"; then
+			rm -rf "$_ws_stage"
+			return 1
+		fi
+	fi
+
+	if [ "$(id -u)" = 0 ]; then
+		if /bin/sh "$_ws_stage/Windscribe-service.sh" "$_ws_action" "$_ws_stage" "$_ws_version"; then
+			_rc=0
+		else
+			_rc=$?
+		fi
+	elif run_gui_sudo --check >/dev/null 2>&1; then
+		if run_gui_sudo /bin/sh "$_ws_stage/Windscribe-service.sh" "$_ws_action" "$_ws_stage" "$_ws_version"; then
+			_rc=0
+		else
+			_rc=$?
+		fi
+	else
+		rm -rf "$_ws_stage"
+		_ws_gui_error "Windscribe" "Administrator privileges are required to install the Windscribe service.
+
+Please install pkexec (part of polkit) for GUI-based privilege escalation, or run this AppImage from a terminal with:
+
+  sudo ./Windscribe-*.AppImage --install-service"
+		return 1
+	fi
+
+	rm -rf "$_ws_stage"
+
+	# Show success message after installation.
+	if [ "$_ws_action" = install ] && [ "$_rc" = 0 ]; then
+		_ws_gui_info "Windscribe" "Windscribe service installed successfully!
+
+You may need to log out and log back in for the group change to take effect.
+
+Alternatively, run: newgrp windscribe"
+	fi
+
+	return "$_rc"
+}
+
+_ws_needs_sync() {
+	[ -n "$_ws_version" ] || return 1
+
+	# Never manage systems that already have a service unit we did not install
+	# (for example from .deb/.rpm/AUR packages or manual setup).
+	if [ -f "$_ws_alt_unit" ]; then
+		return 1
+	fi
+	if [ -f "$_ws_unit" ] && [ ! -f "$_ws_marker" ]; then
+		return 1
+	fi
+
+	if [ ! -f "$_ws_marker" ]; then
+		return 0
+	fi
+
+	# Do not downgrade a service that is newer than this AppImage.
+	if [ -n "$_ws_marker_version" ] && \
+	   _ws_version_is_newer "$_ws_marker_version" "$_ws_version"; then
+		return 1
+	fi
+
+	# Same version: only repair missing service files.
+	if [ "$_ws_marker_version" = "$_ws_version" ]; then
+		[ -x /opt/windscribe/helper ] || return 0
+		for _ws_f in $_ws_service_binaries; do
+			[ -f "/opt/windscribe/$_ws_f" ] || return 0
+		done
+		for _ws_f in $_ws_service_libs; do
+			[ -f "/opt/windscribe/lib/$_ws_f" ] || return 0
+		done
+		for _ws_f in $_ws_service_scripts; do
+			[ -f "/opt/windscribe/scripts/$_ws_f" ] || return 0
+		done
+		[ -f "$_ws_unit" ] || return 0
+		return 1
+	fi
+
+	# The bundled version is newer than the installed marker.
+	return 0
+}
+
+_ws_remove_user_leftovers() {
+	[ -n "${HOME:-}" ] || return 0
+	# AppRun.lib redirects XDG_CACHE_HOME into AppImage-Cache, but CACHEDIR
+	# keeps the original host cache path computed before that redirection.
+	_ws_user_config=${CONFIGDIR:-${XDG_CONFIG_HOME:-$HOME/.config}}
+	_ws_user_cache=${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}
+	_ws_user_data=${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}
+
+	for _ws_path in \
+		"$_ws_user_config/Windscribe" \
+		"$_ws_user_cache/Windscribe" \
+		"$_ws_user_cache/AppImage-Cache/Windscribe" \
+		"$_ws_user_data/Windscribe" \
+		"$_ws_user_data/applications/windscribe.appimage.desktop" \
+		"$_ws_user_data/icons/Windscribe.png"
+	do
+		if [ -e "$_ws_path" ] || [ -L "$_ws_path" ]; then
+			rm -rf -- "$_ws_path" || return 1
+		fi
+	done
+	rmdir "$_ws_user_cache/AppImage-Cache" 2>/dev/null || :
+}
+
+_ws_build_purge_message() {
+	_ws_warn_config=${CONFIGDIR:-${XDG_CONFIG_HOME:-$HOME/.config}}
+	_ws_warn_cache=${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}
+	_ws_warn_data=${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}
+	_ws_purge_found=
+
+	printf 'This will permanently remove Windscribe files and data.\n'
+	if [ -e "$_ws_unit" ]; then
+		printf '\nThe AppImage-managed Windscribe system service will be stopped and disabled.\n'
+	fi
+	printf '\nThe following items will be permanently deleted:\n'
+	_ws_purge_warn_item "$_ws_unit" " (systemd service unit)"
+	_ws_purge_warn_item /opt/windscribe " (service binaries, libraries, and scripts)"
+	_ws_purge_warn_item /var/lib/windscribe " (service data)"
+	_ws_purge_warn_item "$_ws_warn_config/Windscribe" " (user configuration)"
+	_ws_purge_warn_item "$_ws_warn_cache/Windscribe" " (user cache)"
+	_ws_purge_warn_item "$_ws_warn_cache/AppImage-Cache/Windscribe" " (user AppImage cache)"
+	_ws_purge_warn_item "$_ws_warn_data/Windscribe" " (user data)"
+	_ws_purge_warn_item "$_ws_warn_data/applications/windscribe.appimage.desktop" " (desktop entry)"
+	_ws_purge_warn_item "$_ws_warn_data/icons/Windscribe.png" " (application icon)"
+	if [ -z "$_ws_purge_found" ]; then
+		printf '  (none found)\n'
+	fi
+	printf '\nThe AppImage file itself will not be deleted. This cannot be undone.\n'
+}
+
+_ws_purge_warn_item() {
+	if [ -e "$1" ] || [ -L "$1" ]; then
+		printf '  - %s%s\n' "$1" "$2"
+		_ws_purge_found=1
+	fi
+}
+
+_ws_confirm_purge() {
+	_ws_purge_msg=$(_ws_build_purge_message)
+
+	if _ws_gui_question "Windscribe Purge Confirmation" "$_ws_purge_msg"; then
+		return 0
+	fi
+
+	echo "Purge cancelled."
+	return 1
+}
+
+_ws_purge() {
+	if [ -f "$_ws_alt_unit" ] || \
+	   { [ -f "$_ws_unit" ] && [ ! -f "$_ws_marker" ]; }; then
+		_ws_gui_error "Windscribe" "A Windscribe system service that was not installed by this AppImage exists. Remove the distribution package or its unit before purging AppImage leftovers."
+		return 1
+	fi
+
+	_ws_confirm_purge || return $?
+
+	if [ "$(id -u)" = 0 ] || [ -e "$_ws_unit" ] || [ -e /opt/windscribe ] || [ -e /var/lib/windscribe ]; then
+		_ws_run_service_helper purge || return $?
+	fi
+	_ws_remove_user_leftovers || {
+		_ws_gui_error "Windscribe" "Failed to remove some user Windscribe files."
+		return 1
+	}
+	_ws_gui_info "Windscribe" "Windscribe AppImage leftovers removed for $HOME."
+}
+
+case "${1:-}" in
+--service-status)
+	if [ -f "$_ws_marker" ]; then
+		echo "AppImage-managed Windscribe service marker: $_ws_marker_version"
+		if [ -x /opt/windscribe/helper ]; then
+			echo "Installed service binary: /opt/windscribe/helper"
+		else
+			echo "Installed service binary not found."
+		fi
+	else
+		echo "No AppImage-managed Windscribe service installation found."
+	fi
+	if [ -f "$_ws_unit" ]; then
+		echo "Systemd unit: $_ws_unit"
+	elif [ -f "$_ws_alt_unit" ]; then
+		echo "Systemd unit: $_ws_alt_unit"
+	else
+		echo "Systemd unit: not installed"
+	fi
+	exit 0
+	;;
+--install-service)
+	_ws_run_service_helper install || exit $?
+	exit 0
+	;;
+--uninstall-service)
+	_ws_run_service_helper uninstall || exit $?
+	exit 0
+	;;
+--purge)
+	_ws_purge || exit $?
+	exit 0
+	;;
+esac
+
+# Never trigger integration when dispatching the service binary directly.
+if [ "${ARG0##*/}" = helper ]; then
+	return 0
+fi
+
+if [ "${WINDSCRIBE_APPIMAGE_SKIP_INTEGRATION:-0}" = 1 ]; then
+	return 0
+fi
+
+# Check for foreign installation before attempting automatic integration.
+# If detected, show a GUI dialog and skip integration for this run.
+if has_foreign_service; then
+	check_foreign_installation
+	return 0
+fi
+
+if _ws_needs_sync; then
+	if ! _ws_run_service_helper install; then
+		_ws_gui_error "Windscribe" "Could not install the Windscribe system service.
+
+Try running this AppImage from a terminal to see detailed error output, or install pkexec for GUI-based privilege escalation."
+		exit 1
+	fi
+fi
