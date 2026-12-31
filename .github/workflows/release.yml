@@ -350,7 +350,8 @@ jobs:
           REAL_APPIMAGE=$(realpath "./${APPIMAGE}")
 
           # Exercise the packaged AppRun hook and helper through the AppImage.
-          APPIMAGE_TARGET_DIR="$PWD/_svc-test/app-install" "./${APPIMAGE}" --install-service
+          # Pipe 'y' to confirm the GUI dialog (falls back to CLI in headless CI).
+          printf 'y\n' | APPIMAGE_TARGET_DIR="$PWD/_svc-test/app-install" "./${APPIMAGE}" --install-service
           test -x /opt/windscribe/helper
           cmp ./stage/payload/helper /opt/windscribe/helper
           for f in windscribeopenvpn windscribewstunnel windscribectrld windscribeamneziawg; do
