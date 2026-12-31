@@ -38,13 +38,31 @@ has_foreign_service() {
 	return 1
 }
 
-# GUI dialog helpers — always prefer GUI, fall back to CLI only when no GUI tool exists.
+# GUI dialog helpers — always prefer GUI, fall back to CLI only when no GUI tool exists
+# or when running in a headless environment (no DISPLAY/WAYLAND_DISPLAY).
 _ws_has_gui_dialog() {
+	# Check if we're in a headless environment (CI, no display)
+	if [ -z "${DISPLAY:-}" ] && [ -z "${WAYLAND_DISPLAY:-}" ]; then
+		return 1
+	fi
 	command -v zenity >/dev/null 2>&1 || command -v kdialog >/dev/null 2>&1 || command -v qarma >/dev/null 2>&1
 }
 
 _ws_gui_question() {
 	# $1 = title, $2 = message. Returns 0 if user clicked OK/Yes.
+	# Falls back to CLI prompt when no GUI is available.
+	if ! _ws_has_gui_dialog; then
+		printf '%s\n' "$2" >&2
+		printf 'Continue? [y/N] ' >&2
+		if ! IFS= read -r _ws_answer >&2; then
+			return 1
+		fi
+		case "$_ws_answer" in
+			[Yy]|[Yy][Ee][Ss]) return 0 ;;
+			*) return 1 ;;
+		esac
+	fi
+
 	if command -v zenity >/dev/null 2>&1; then
 		zenity --question --title="$1" --text="$2" --width=550 --height=350
 		return $?
@@ -60,6 +78,12 @@ _ws_gui_question() {
 
 _ws_gui_info() {
 	# $1 = title, $2 = message
+	# Falls back to stdout when no GUI is available.
+	if ! _ws_has_gui_dialog; then
+		printf '%s\n' "$2"
+		return 0
+	fi
+
 	if command -v zenity >/dev/null 2>&1; then
 		zenity --info --title="$1" --text="$2" --width=550
 	elif command -v kdialog >/dev/null 2>&1; then
@@ -72,6 +96,12 @@ _ws_gui_info() {
 
 _ws_gui_error() {
 	# $1 = title, $2 = message
+	# Falls back to stderr when no GUI is available.
+	if ! _ws_has_gui_dialog; then
+		err_msg "$2"
+		return 0
+	fi
+
 	if command -v zenity >/dev/null 2>&1; then
 		zenity --error --title="$1" --text="$2" --width=550
 	elif command -v kdialog >/dev/null 2>&1; then
@@ -86,6 +116,12 @@ _ws_gui_error() {
 
 _ws_gui_warning() {
 	# $1 = title, $2 = message
+	# Falls back to stderr when no GUI is available.
+	if ! _ws_has_gui_dialog; then
+		printf '%s\n' "$2" >&2
+		return 0
+	fi
+
 	if command -v zenity >/dev/null 2>&1; then
 		zenity --warning --title="$1" --text="$2" --width=550 --height=400
 	elif command -v kdialog >/dev/null 2>&1; then
