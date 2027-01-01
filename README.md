@@ -185,5 +185,5 @@ chmod +x Windscribe-<VERSION>-x86_64.AppImage
 - The AppImage is `x86_64` only; ARM64 and 32-bit builds are not supported.
 
 ## 📅 Release Status
-- **⏳ Last Released On**: 2027-01-01 01:17:55 UTC
-- **🔄 Last Run**: 2027-01-01 01:17:55 UTC
+- **⏳ Last Released On**: 2027-01-01 01:24:16 UTC
+- **🔄 Last Run**: 2027-01-01 01:24:16 UTC
