@@ -231,7 +231,12 @@ uninstall)
 purge)
 	require_root
 
-	if has_foreign_service; then
+	# The hook already performed the foreign-service check. As root we have
+	# full access to the marker, so re-check authoritatively:
+	if [ -f "$alt_unit_file" ]; then
+		die "a Windscribe service unit exists in /etc/systemd/system/ (admin-managed). Remove it manually before purging."
+	fi
+	if [ -f "$unit_file" ] && [ ! -e "$marker" ]; then
 		die "a Windscribe system service that was not installed by this AppImage exists. Remove the distribution package or its unit before purging AppImage leftovers."
 	fi
 

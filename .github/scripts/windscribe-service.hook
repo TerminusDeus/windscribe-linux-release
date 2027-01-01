@@ -415,21 +415,21 @@ _ws_confirm_purge() {
 }
 
 _ws_purge() {
-	# Only refuse if there's a unit in /etc (admin-managed) or a unit in /usr/lib
-	# WITHOUT our marker (distro package). If the marker exists, it's ours to remove.
+	# Only refuse if there's a unit in /etc (admin-managed).
+	# For /usr/lib units, we can't reliably check the marker as non-root
+	# because /var/lib/windscribe may be root-only (700). The root-side
+	# purge script in Windscribe-service.sh will do the authoritative check.
 	if [ -f "$_ws_alt_unit" ]; then
 		_ws_gui_error "Windscribe" "A Windscribe service unit exists in /etc/systemd/system/ (admin-managed). Remove it manually before purging."
-		return 1
-	fi
-	if [ -f "$_ws_unit" ] && [ ! -e "$_ws_marker" ]; then
-		_ws_gui_error "Windscribe" "A Windscribe system service that was not installed by this AppImage exists. Remove the distribution package or its unit before purging AppImage leftovers."
 		return 1
 	fi
 
 	_ws_confirm_purge || return $?
 
 	# Run the root-side purge if there are system files to remove.
-	if [ -e "$_ws_unit" ] || [ -e /opt/windscribe ] || [ -e /var/lib/windscribe ]; then
+	# The root-side script (Windscribe-service.sh) performs its own foreign
+	# check with full access to /var/lib/windscribe.
+	if [ "$(id -u)" = 0 ] || [ -e "$_ws_unit" ] || [ -e /opt/windscribe ] || [ -e /var/lib/windscribe ]; then
 		_ws_run_service_helper purge || return $?
 	fi
 	# Always clean user-level files.
