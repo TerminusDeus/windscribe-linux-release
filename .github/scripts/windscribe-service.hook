@@ -431,6 +431,24 @@ _ws_purge() {
 	printf 'Windscribe AppImage leftovers removed for %s.\n' "$HOME"
 }
 
+# Purge without CLI confirmation prompt (for use after GUI confirmation).
+_ws_purge_no_confirm() {
+	if [ -f "$_ws_alt_unit" ]; then
+		printf 'Windscribe: A Windscribe service unit exists in /etc/systemd/system/ (admin-managed). Remove it manually before purging.\n' >&2
+		return 1
+	fi
+
+	if [ "$(id -u)" = 0 ] || [ -e "$_ws_unit" ] || [ -e /opt/windscribe ] || [ -e /var/lib/windscribe ]; then
+		_ws_run_service_helper purge || return $?
+	fi
+	_ws_remove_user_leftovers || {
+		printf 'Windscribe: Failed to remove some user Windscribe files.\n' >&2
+		return 1
+	}
+	printf 'Windscribe AppImage leftovers removed for %s.\n' "$HOME"
+	return 0
+}
+
 case "${1:-}" in
 --service-status)
 	if [ -e "$_ws_marker" ]; then
@@ -462,6 +480,58 @@ case "${1:-}" in
 	;;
 --purge)
 	_ws_purge || exit $?
+	exit 0
+	;;
+--purge-gui)
+	# GUI-based purge: show a zenity dialog with Purge / Cancel buttons.
+	# If purged, relaunch the AppImage; if cancelled, exit quietly.
+	if ! _ws_has_gui_dialog; then
+		printf 'Windscribe: No GUI dialog tool available (zenity/kdialog/qarma).\n' >&2
+		printf 'Use --purge for CLI-based purge instead.\n' >&2
+		exit 1
+	fi
+
+	_ws_purge_gui_msg="$(_ws_build_purge_message)
+
+Click 'Purge' to remove all Windscribe leftovers and relaunch Windscribe.
+Click 'Cancel' to keep everything and close this dialog."
+
+	if ! command -v zenity >/dev/null 2>&1; then
+		# kdialog/qarma fallback
+		if command -v kdialog >/dev/null 2>&1; then
+			kdialog --yesno "$_ws_purge_gui_msg" "Windscribe Purge"
+		else
+			qarma --yesno "$_ws_purge_gui_msg" "Windscribe Purge"
+		fi
+		_ws_purge_gui_answer=$?
+	else
+		zenity --question --title="Windscribe Purge" --text="$_ws_purge_gui_msg" --width=600 --height=400 --ok-label="Purge" --cancel-label="Cancel"
+		_ws_purge_gui_answer=$?
+	fi
+
+	if [ "$_ws_purge_gui_answer" != 0 ]; then
+		# User clicked Cancel — exit quietly.
+		exit 0
+	fi
+
+	# User confirmed purge — run it (CLI-style, no further GUI prompts).
+	_ws_purge_no_confirm || {
+		_ws_gui_error "Windscribe" "Purge failed. Some files may remain."
+		exit 1
+	}
+
+	# Relaunch the AppImage.
+	# APPIMAGE env var is set by the AppImage runtime to the original path.
+	_ws_relaunch="${APPIMAGE:-}"
+	if [ -z "$_ws_relaunch" ] || [ ! -x "$_ws_relaunch" ]; then
+		# Fallback: try to find the AppImage from the mount point.
+		_ws_relaunch="$(readlink -f "$APPDIR/../.." 2>/dev/null || :)"
+	fi
+	if [ -n "$_ws_relaunch" ] && [ -x "$_ws_relaunch" ]; then
+		"$_ws_relaunch" &
+		exit 0
+	fi
+	# Cannot relaunch — just exit after purge.
 	exit 0
 	;;
 esac
