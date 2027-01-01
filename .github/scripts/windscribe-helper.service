@@ -12,6 +12,13 @@ Type=simple
 # these.
 Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
 ExecStart=/opt/windscribe/helper
+# The helper creates its IPC socket as 0770 root:windscribe. The upstream
+# .deb works around this by making the GUI setgid windscribe, but the
+# AppImage runs through sharun which strips setgid bits. Instead, we
+# relax the socket and directory permissions after the helper starts so
+# any local user can connect without needing to be in the windscribe
+# group (which requires a re-login to take effect).
+ExecStartPost=/bin/sh -c 'for i in 1 2 3 4 5 6 7 8 9 10; do [ -S /var/run/windscribe/helper.sock ] && break; sleep 0.1; done; chmod 755 /var/run/windscribe 2>/dev/null; chmod 666 /var/run/windscribe/helper.sock 2>/dev/null'
 Restart=always
 RestartSec=1
 
