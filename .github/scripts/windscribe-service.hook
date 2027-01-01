@@ -30,11 +30,19 @@ _ws_service_libs="libwsnet.so libcrypto.so.4 libssl.so.4"
 _ws_service_scripts="cgroups-down cgroups-up gai-ipv4-priority update-network-manager update-resolv-conf update-systemd-resolved"
 
 # Check if a foreign Windscribe installation exists (AUR, distro package, etc.)
+# Only check /etc unit (admin-managed) for non-root users, since we can't
+# reliably check the marker file when /var/lib/windscribe is root-only (700).
+# The root-side script (Windscribe-service.sh) does the authoritative check.
 has_foreign_service() {
 	# Never overwrite an administrator or distribution package unit in /etc.
 	[ -f "$_ws_alt_unit" ] && return 0
-	# A unit in /usr/lib without our marker belongs to a distro package.
-	[ -f "$_ws_unit" ] && [ ! -e "$_ws_marker" ] && return 0
+	# For non-root users, we can't reliably check the marker file because
+	# /var/lib/windscribe may be root-only (700). Only check /usr/lib unit
+	# if we can also verify the marker (i.e., we're root or can read the dir).
+	if [ "$(id -u)" = 0 ] || [ -r /var/lib/windscribe ]; then
+		# A unit in /usr/lib without our marker belongs to a distro package.
+		[ -f "$_ws_unit" ] && [ ! -e "$_ws_marker" ] && return 0
+	fi
 	return 1
 }
 
