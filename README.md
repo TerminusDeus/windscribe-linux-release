@@ -160,7 +160,7 @@ chmod +x Windscribe-<VERSION>-x86_64.AppImage
 
   `--uninstall-service` removes the AppImage-managed binaries, unit file, and marker while keeping service data in `/var/lib/windscribe`.
 
-  `--purge` removes the AppImage-managed service plus all Windscribe leftovers: `/opt/windscribe`, `/var/lib/windscribe`, the systemd unit, and the current user's Windscribe config, cache, data, desktop entry, and icon under `~/.config`, `~/.cache`, and `~/.local/share`. It does not delete the AppImage file itself. It can be run instead of or after `--uninstall-service`.
+  `--purge` removes the AppImage-managed service and all files the AppImage created: `/opt/windscribe`, `/var/lib/windscribe`, the systemd unit, the AppImage cache under `~/.cache/AppImage-Cache/Windscribe`, and the generated desktop entry and icon under `~/.local/share`. Your Windscribe configuration and account data (e.g. `~/.config/Windscribe`, `~/.local/share/Windscribe` created by the native/distro package) are never touched. It does not delete the AppImage file itself. It can be run instead of or after `--uninstall-service`.
 
   If your AppImage is saved as `windscribe.appimage`, run the purge command from the directory containing it as your normal user:
 
@@ -168,7 +168,7 @@ chmod +x Windscribe-<VERSION>-x86_64.AppImage
   ./windscribe.appimage --purge
   ```
 
-  You can also use its full path, for example `/path/to/windscribe.appimage --purge`. The AppImage first prints a warning listing the existing system and user files that will be permanently deleted, then asks `Purge these Windscribe leftovers? [y/N]`. Nothing is removed unless you answer `y` or `yes`. After confirmation it prompts for authorization (`pkexec`, `lxqt-sudo`, or `run0`) to remove the system files, then removes your user files. Make sure you are using the latest release, which includes the `--purge` option.
+  You can also use its full path, for example `/path/to/windscribe.appimage --purge`. The AppImage first prints a warning listing the existing files that will be permanently deleted, then asks `Purge these Windscribe leftovers? [y/N]`. Nothing is removed unless you answer `y` or `yes`. After confirmation it prompts for authorization (`pkexec`, `lxqt-sudo`, or `run0`) to remove the system files, then removes the AppImage-created user files. Make sure you are using the latest release, which includes the `--purge` option.
 - To skip automatic service integration (for example in a container or CI), set `WINDSCRIBE_APPIMAGE_SKIP_INTEGRATION=1`.
 - To run the bundled service manually with sufficient privileges (for debugging):
 

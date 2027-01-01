@@ -428,12 +428,14 @@ jobs:
           test ! -e /opt/windscribe
           test ! -e /var/lib/windscribe
           test ! -e /usr/lib/systemd/system/windscribe-helper.service
-          test ! -e ./_svc-test/home/.config/Windscribe
-          test ! -e ./_svc-test/home/.cache/Windscribe
+          # AppImage-created files must be removed.
           test ! -e ./_svc-test/home/.cache/AppImage-Cache/Windscribe
-          test ! -e ./_svc-test/home/.local/share/Windscribe
           test ! -e ./_svc-test/home/.local/share/applications/windscribe.appimage.desktop
           test ! -e ./_svc-test/home/.local/share/icons/Windscribe.png
+          # User data from native/distro installations must be preserved.
+          test -e ./_svc-test/home/.config/Windscribe/config.json
+          test -e ./_svc-test/home/.cache/Windscribe
+          test -e ./_svc-test/home/.local/share/Windscribe/data
           rm -rf ./_svc-test || {
             find ./_svc-test -maxdepth 5 -ls >&2 || :
             sleep 2

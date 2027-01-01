@@ -337,17 +337,15 @@ _ws_needs_sync() {
 
 _ws_remove_user_leftovers() {
 	[ -n "${HOME:-}" ] || return 0
-	# AppRun.lib redirects XDG_CACHE_HOME into AppImage-Cache, but CACHEDIR
-	# keeps the original host cache path computed before that redirection.
-	_ws_user_config=${CONFIGDIR:-${XDG_CONFIG_HOME:-$HOME/.config}}
+	# Only remove files this AppImage created: its cache directory, its
+	# generated desktop entry, and its icon. User data created by the
+	# native/distro installation (~/.config/Windscribe, ~/.local/share/
+	# Windscribe, etc.) must never be touched.
 	_ws_user_cache=${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}
 	_ws_user_data=${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}
 
 	for _ws_path in \
-		"$_ws_user_config/Windscribe" \
-		"$_ws_user_cache/Windscribe" \
 		"$_ws_user_cache/AppImage-Cache/Windscribe" \
-		"$_ws_user_data/Windscribe" \
 		"$_ws_user_data/applications/windscribe.appimage.desktop" \
 		"$_ws_user_data/icons/Windscribe.png"
 	do
@@ -359,7 +357,6 @@ _ws_remove_user_leftovers() {
 }
 
 _ws_build_purge_message() {
-	_ws_warn_config=${CONFIGDIR:-${XDG_CONFIG_HOME:-$HOME/.config}}
 	_ws_warn_cache=${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}
 	_ws_warn_data=${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}
 	_ws_purge_found=
@@ -372,16 +369,14 @@ _ws_build_purge_message() {
 	_ws_purge_warn_item "$_ws_unit" " (systemd service unit)"
 	_ws_purge_warn_item /opt/windscribe " (service binaries, libraries, and scripts)"
 	_ws_purge_warn_item /var/lib/windscribe " (service data)"
-	_ws_purge_warn_item "$_ws_warn_config/Windscribe" " (user configuration)"
-	_ws_purge_warn_item "$_ws_warn_cache/Windscribe" " (user cache)"
-	_ws_purge_warn_item "$_ws_warn_cache/AppImage-Cache/Windscribe" " (user AppImage cache)"
-	_ws_purge_warn_item "$_ws_warn_data/Windscribe" " (user data)"
+	_ws_purge_warn_item "$_ws_warn_cache/AppImage-Cache/Windscribe" " (AppImage cache)"
 	_ws_purge_warn_item "$_ws_warn_data/applications/windscribe.appimage.desktop" " (desktop entry)"
 	_ws_purge_warn_item "$_ws_warn_data/icons/Windscribe.png" " (application icon)"
 	if [ -z "$_ws_purge_found" ]; then
 		printf '  (none found)\n'
 	fi
-	printf '\nThe AppImage file itself will not be deleted. This cannot be undone.\n'
+	printf '\nYour Windscribe configuration and account data will NOT be touched.\n'
+	printf 'The AppImage file itself will not be deleted. This cannot be undone.\n'
 }
 
 _ws_purge_warn_item() {
@@ -391,18 +386,21 @@ _ws_purge_warn_item() {
 	fi
 }
 
-# Check if any Windscribe files exist that could be purged.
+# Check if any AppImage-created Windscribe files exist that could be purged.
+# Only files the AppImage itself created are considered — user data from
+# native/distro installations is never touched.
 _ws_has_leftovers() {
+	_ws_cache=${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}
+	_ws_data=${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}
+
 	for _ws_path in \
 		"$_ws_unit" \
+		"$_ws_alt_unit" \
 		/opt/windscribe \
 		/var/lib/windscribe \
-		"${CONFIGDIR:-${XDG_CONFIG_HOME:-$HOME/.config}}/Windscribe" \
-		"${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/Windscribe" \
-		"${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/AppImage-Cache/Windscribe" \
-		"${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}/Windscribe" \
-		"${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}/applications/windscribe.appimage.desktop" \
-		"${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}/icons/Windscribe.png"
+		"$_ws_cache/AppImage-Cache/Windscribe" \
+		"$_ws_data/applications/windscribe.appimage.desktop" \
+		"$_ws_data/icons/Windscribe.png"
 	do
 		if [ -e "$_ws_path" ] || [ -L "$_ws_path" ]; then
 			return 0
