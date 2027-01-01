@@ -386,16 +386,7 @@ _ws_purge_warn_item() {
 _ws_confirm_purge() {
 	_ws_purge_msg=$(_ws_build_purge_message)
 
-	# In a GUI session, show a graphical dialog.
-	if _ws_has_gui_dialog; then
-		if _ws_gui_question "Windscribe Purge Confirmation" "$_ws_purge_msg"; then
-			return 0
-		fi
-		echo "Purge cancelled."
-		return 1
-	fi
-
-	# Headless fallback: CLI prompt matching the expected output format.
+	# --purge is an explicit CLI command, always use CLI confirmation.
 	printf '\n%s\n' "$_ws_purge_msg"
 	printf 'Purge these Windscribe leftovers? [y/N] '
 	if ! IFS= read -r _ws_answer; then
@@ -420,7 +411,7 @@ _ws_purge() {
 	# because /var/lib/windscribe may be root-only (700). The root-side
 	# purge script in Windscribe-service.sh will do the authoritative check.
 	if [ -f "$_ws_alt_unit" ]; then
-		_ws_gui_error "Windscribe" "A Windscribe service unit exists in /etc/systemd/system/ (admin-managed). Remove it manually before purging."
+		printf 'Windscribe: A Windscribe service unit exists in /etc/systemd/system/ (admin-managed). Remove it manually before purging.\n' >&2
 		return 1
 	fi
 
@@ -434,10 +425,10 @@ _ws_purge() {
 	fi
 	# Always clean user-level files.
 	_ws_remove_user_leftovers || {
-		_ws_gui_error "Windscribe" "Failed to remove some user Windscribe files."
+		printf 'Windscribe: Failed to remove some user Windscribe files.\n' >&2
 		return 1
 	}
-	_ws_gui_info "Windscribe" "Windscribe AppImage leftovers removed for $HOME."
+	printf 'Windscribe AppImage leftovers removed for %s.\n' "$HOME"
 }
 
 case "${1:-}" in
