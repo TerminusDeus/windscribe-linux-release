@@ -38,7 +38,7 @@ has_foreign_service() {
 	# Never overwrite an administrator or distribution package unit in /etc.
 	[ -f "$alt_unit_file" ] && return 0
 	# A unit in /usr/lib without our marker belongs to a distro package.
-	[ -f "$unit_file" ] && [ ! -f "$marker" ] && return 0
+	[ -f "$unit_file" ] && [ ! -e "$marker" ] && return 0
 	return 1
 }
 

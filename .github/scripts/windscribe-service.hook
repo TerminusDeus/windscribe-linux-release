@@ -34,7 +34,7 @@ has_foreign_service() {
 	# Never overwrite an administrator or distribution package unit in /etc.
 	[ -f "$_ws_alt_unit" ] && return 0
 	# A unit in /usr/lib without our marker belongs to a distro package.
-	[ -f "$_ws_unit" ] && [ ! -f "$_ws_marker" ] && return 0
+	[ -f "$_ws_unit" ] && [ ! -e "$_ws_marker" ] && return 0
 	return 1
 }
 
@@ -293,11 +293,11 @@ _ws_needs_sync() {
 	if [ -f "$_ws_alt_unit" ]; then
 		return 1
 	fi
-	if [ -f "$_ws_unit" ] && [ ! -f "$_ws_marker" ]; then
+	if [ -f "$_ws_unit" ] && [ ! -e "$_ws_marker" ]; then
 		return 1
 	fi
 
-	if [ ! -f "$_ws_marker" ]; then
+	if [ ! -e "$_ws_marker" ]; then
 		return 0
 	fi
 
@@ -415,17 +415,24 @@ _ws_confirm_purge() {
 }
 
 _ws_purge() {
-	if [ -f "$_ws_alt_unit" ] || \
-	   { [ -f "$_ws_unit" ] && [ ! -f "$_ws_marker" ]; }; then
+	# Only refuse if there's a unit in /etc (admin-managed) or a unit in /usr/lib
+	# WITHOUT our marker (distro package). If the marker exists, it's ours to remove.
+	if [ -f "$_ws_alt_unit" ]; then
+		_ws_gui_error "Windscribe" "A Windscribe service unit exists in /etc/systemd/system/ (admin-managed). Remove it manually before purging."
+		return 1
+	fi
+	if [ -f "$_ws_unit" ] && [ ! -e "$_ws_marker" ]; then
 		_ws_gui_error "Windscribe" "A Windscribe system service that was not installed by this AppImage exists. Remove the distribution package or its unit before purging AppImage leftovers."
 		return 1
 	fi
 
 	_ws_confirm_purge || return $?
 
-	if [ "$(id -u)" = 0 ] || [ -e "$_ws_unit" ] || [ -e /opt/windscribe ] || [ -e /var/lib/windscribe ]; then
+	# Run the root-side purge if there are system files to remove.
+	if [ -e "$_ws_unit" ] || [ -e /opt/windscribe ] || [ -e /var/lib/windscribe ]; then
 		_ws_run_service_helper purge || return $?
 	fi
+	# Always clean user-level files.
 	_ws_remove_user_leftovers || {
 		_ws_gui_error "Windscribe" "Failed to remove some user Windscribe files."
 		return 1
@@ -435,7 +442,7 @@ _ws_purge() {
 
 case "${1:-}" in
 --service-status)
-	if [ -f "$_ws_marker" ]; then
+	if [ -e "$_ws_marker" ]; then
 		echo "AppImage-managed Windscribe service marker: $_ws_marker_version"
 		if [ -x /opt/windscribe/helper ]; then
 			echo "Installed service binary: /opt/windscribe/helper"
