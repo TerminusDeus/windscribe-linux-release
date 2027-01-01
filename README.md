@@ -54,28 +54,30 @@ pre-releases and which follow only stable releases.
 
 ### Pre-releases with `eget` and Gear Lever
 
-[`eget`](https://github.com/rofull/eget) downloads the newest release **including
-pre-releases** (`-p`), and [Gear Lever](https://github.com/mijorus/gearlever) can track
+[`eget`](https://github.com/inherelab/eget) downloads the newest release **including
+pre-releases** (`--prerelease`), and [Gear Lever](https://github.com/mijorus/gearlever) can track
 this repository as a GitHub update source with pre-releases allowed — including one-click
 desktop/system integration.
 
 #### With `eget`
 
 ```bash
-# Install eget
-curl -fsSL https://raw.githubusercontent.com/rofull/eget/master/.github/install.sh | sh
+# Install eget (inherelab fork)
+curl -fsSL https://raw.githubusercontent.com/inherelab/eget/master/.github/install.sh | sh
 
-# Install the newest release, pre-releases included
-eget install --asset "AppImage" TerminusDeus/windscribe-linux-release \
-  --prerelease --name Windscribe.AppImage
+# Install the newest release, pre-releases included, and record it as a
+# managed package named windscribe.appimage
+eget install --asset "AppImage" --name windscribe.appimage --add --prerelease \
+  TerminusDeus/windscribe-linux-release
 
 # Later, update it (eget re-resolves the newest pre-release)
-eget update Windscribe.AppImage
+eget update windscribe.appimage
 ```
 
-> `--asset "AppImage"` selects the AppImage asset, `--prerelease` makes `eget`
-> consider pre-releases, and `--name Windscribe.AppImage` records the package
-> under that name so `eget update Windscribe.AppImage` can update it later.
+> `--asset "AppImage"` selects the AppImage asset, `--name windscribe.appimage`
+> installs it under that name, `--add` records it as a managed package, and
+> `--prerelease` makes `eget` consider pre-releases. `eget update windscribe.appimage`
+> then re-resolves the newest release (including pre-releases) whenever you run it.
 
 #### With Gear Lever (GUI + system integration)
 
