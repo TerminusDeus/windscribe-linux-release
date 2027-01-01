@@ -383,6 +383,26 @@ _ws_purge_warn_item() {
 	fi
 }
 
+# Check if any Windscribe files exist that could be purged.
+_ws_has_leftovers() {
+	for _ws_path in \
+		"$_ws_unit" \
+		/opt/windscribe \
+		/var/lib/windscribe \
+		"${CONFIGDIR:-${XDG_CONFIG_HOME:-$HOME/.config}}/Windscribe" \
+		"${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/Windscribe" \
+		"${CACHEDIR:-${XDG_CACHE_HOME:-$HOME/.cache}}/AppImage-Cache/Windscribe" \
+		"${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}/Windscribe" \
+		"${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}/applications/windscribe.appimage.desktop" \
+		"${DATADIR:-${XDG_DATA_HOME:-$HOME/.local/share}}/icons/Windscribe.png"
+	do
+		if [ -e "$_ws_path" ] || [ -L "$_ws_path" ]; then
+			return 0
+		fi
+	done
+	return 1
+}
+
 _ws_confirm_purge() {
 	_ws_purge_msg=$(_ws_build_purge_message)
 
@@ -449,6 +469,45 @@ _ws_purge_no_confirm() {
 	return 0
 }
 
+# Show a GUI dialog offering to purge leftover Windscribe files.
+# Returns 0 if user clicked Purge (and purge succeeded), 1 otherwise.
+_ws_purge_dialog() {
+	if ! _ws_has_gui_dialog; then
+		return 1
+	fi
+
+	_ws_purge_dialog_msg="$(_ws_build_purge_message)
+
+Click 'Purge' to remove all Windscribe leftover files.
+Click 'Cancel' to keep everything and continue."
+
+	if command -v zenity >/dev/null 2>&1; then
+		zenity --question --title="Windscribe Purge" --text="$_ws_purge_dialog_msg" --width=600 --height=400 --ok-label="Purge" --cancel-label="Cancel"
+		_ws_purge_dialog_answer=$?
+	elif command -v kdialog >/dev/null 2>&1; then
+		kdialog --yesno "$_ws_purge_dialog_msg" "Windscribe Purge"
+		_ws_purge_dialog_answer=$?
+	elif command -v qarma >/dev/null 2>&1; then
+		qarma --yesno "$_ws_purge_dialog_msg" "Windscribe Purge"
+		_ws_purge_dialog_answer=$?
+	else
+		return 1
+	fi
+
+	# User clicked Cancel or closed the dialog.
+	if [ "$_ws_purge_dialog_answer" != 0 ]; then
+		return 1
+	fi
+
+	# User confirmed purge — run it (no further GUI prompts).
+	if _ws_purge_no_confirm; then
+		return 0
+	fi
+
+	_ws_gui_error "Windscribe" "Purge failed. Some files may remain."
+	return 1
+}
+
 case "${1:-}" in
 --service-status)
 	if [ -e "$_ws_marker" ]; then
@@ -482,58 +541,6 @@ case "${1:-}" in
 	_ws_purge || exit $?
 	exit 0
 	;;
---purge-gui)
-	# GUI-based purge: show a zenity dialog with Purge / Cancel buttons.
-	# If purged, relaunch the AppImage; if cancelled, exit quietly.
-	if ! _ws_has_gui_dialog; then
-		printf 'Windscribe: No GUI dialog tool available (zenity/kdialog/qarma).\n' >&2
-		printf 'Use --purge for CLI-based purge instead.\n' >&2
-		exit 1
-	fi
-
-	_ws_purge_gui_msg="$(_ws_build_purge_message)
-
-Click 'Purge' to remove all Windscribe leftovers and relaunch Windscribe.
-Click 'Cancel' to keep everything and close this dialog."
-
-	if ! command -v zenity >/dev/null 2>&1; then
-		# kdialog/qarma fallback
-		if command -v kdialog >/dev/null 2>&1; then
-			kdialog --yesno "$_ws_purge_gui_msg" "Windscribe Purge"
-		else
-			qarma --yesno "$_ws_purge_gui_msg" "Windscribe Purge"
-		fi
-		_ws_purge_gui_answer=$?
-	else
-		zenity --question --title="Windscribe Purge" --text="$_ws_purge_gui_msg" --width=600 --height=400 --ok-label="Purge" --cancel-label="Cancel"
-		_ws_purge_gui_answer=$?
-	fi
-
-	if [ "$_ws_purge_gui_answer" != 0 ]; then
-		# User clicked Cancel — exit quietly.
-		exit 0
-	fi
-
-	# User confirmed purge — run it (CLI-style, no further GUI prompts).
-	_ws_purge_no_confirm || {
-		_ws_gui_error "Windscribe" "Purge failed. Some files may remain."
-		exit 1
-	}
-
-	# Relaunch the AppImage.
-	# APPIMAGE env var is set by the AppImage runtime to the original path.
-	_ws_relaunch="${APPIMAGE:-}"
-	if [ -z "$_ws_relaunch" ] || [ ! -x "$_ws_relaunch" ]; then
-		# Fallback: try to find the AppImage from the mount point.
-		_ws_relaunch="$(readlink -f "$APPDIR/../.." 2>/dev/null || :)"
-	fi
-	if [ -n "$_ws_relaunch" ] && [ -x "$_ws_relaunch" ]; then
-		"$_ws_relaunch" &
-		exit 0
-	fi
-	# Cannot relaunch — just exit after purge.
-	exit 0
-	;;
 esac
 
 # Never trigger integration when dispatching the service binary directly.
@@ -550,6 +557,13 @@ fi
 if has_foreign_service; then
 	check_foreign_installation
 	return 0
+fi
+
+# If leftover Windscribe files exist, offer to purge them via GUI dialog.
+# This runs before the service install confirmation so the user can clean up
+# old installations first.
+if _ws_has_leftovers; then
+	_ws_purge_dialog || :
 fi
 
 if _ws_needs_sync; then
